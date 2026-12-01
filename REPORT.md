@@ -1,7 +1,7 @@
 # Báo cáo Lab Day 17 — Agent Knowledge Base
 
-> **Trạng thái:** bản nháp. Các mục 0, 1, 2 và phần deterministic của 5–6 đã có số liệu thật (đo không cần LLM).
-> Những chỗ đánh dấu **⏳** cần chạy `kb.compile_wiki`, `kb.graph_build` và `kb.benchmark` rồi điền vào.
+> **Trạng thái:** đã chạy đủ `kb.compile_wiki`, `kb.graph_build` và `kb.benchmark` (6 hệ thống × 25 câu, Ollama trên Intel Arc iGPU, 2026-12-01 22:48 → 2026-12-02 01:44). Số liệu ở các mục 3, 4, 5, 7 lấy từ lần chạy này.
+> Những chỗ còn đánh dấu **⏳** là phần phân tích/nhận định cần tự viết.
 
 **Họ tên:** Dương Thị Huệ · **MSSV:** 2A202603430 · **Provider / model:** `LLM_PROVIDER=openai`, `MODEL_STRONG=qwen2.5-7b-16k`, `MODEL_FAST=qwen2.5-3b-16k`
 
@@ -54,40 +54,50 @@ BM25 đã rất mạnh trên corpus này vì câu hỏi gọi đúng tên API; k
 
 ## 3. Agentic loop
 
-⏳ Cần chạy `python -m kb.agentic_rag "<câu>"` cho 3 câu dưới đây (gợi ý chọn câu).
+Trace từ `python -m kb.agentic_rag "<câu>"` (judge = `qwen2.5-3b-16k`):
 
-| Câu | Số bước | Chuỗi hành động | Dừng vì |
-|---|---|---|---|
-| (dừng ngay bước 1, ví dụ q01) | ⏳ | ⏳ | ⏳ |
-| (phải `follow_links`, ví dụ q10/q18) | ⏳ | ⏳ | ⏳ |
-| q24 | ⏳ | ⏳ | ⏳ |
+| Câu | Số bước | Chuỗi hành động (judge) | Trang trong context | Kết quả |
+|---|---|---|---|---|
+| q10 | 1 | `search(3D view map mode)` | 3d-view, site | Đúng: `view3d` bị bỏ qua khi bật map |
+| q01 | 3 | `search(check WebGL support Nexus)` → `search(how to check if your environment supports WebGL)` → `search(check WebGL support Nexus)` | integrations-webgl, basics-architecture, about-performance | Đúng: `GraphNexus.webGLSupport()` |
+| q18 | 2 | `search(how much notice deprecation process graph nexus)` × 2 | alpha-beta-features, events-basics, **about-deprecation-process**, graph-nexus, installing-upgrading | Chỉ nêu "at least six months notice" |
+| q03 | 4 | 4 × `search` (`layout options api`, `what kind of layout it is`, `… organic`, `… is organic`) | — | hết `max_steps` |
+| q24 | 2 | `search(commercial Nexus license cost per developer seat)` × 2 | third-party-libraries, examples-suppliernetwork, … | "The documentation does not cover this." |
 
-Agentic tốn thêm bao nhiêu lời gọi LLM / token so với flat: ⏳ (flat = 1 lời gọi; agentic = 1 + số lần judge, lấy từ cột `LLM calls` và `tokens in` ở mục 7).
+Trong 5 trace trên, judge 3B trả `sufficient=false` ở mọi bước và chỉ chọn `search`; không trace nào dùng `open_page` hay `follow_links`. Số bước theo câu trong benchmark (25 câu): 1 bước ×5, 2 bước ×17, 3 bước ×2, 4 bước ×1. ⏳ nhận xét vì sao.
+
+Chi phí so với flat (trung bình/câu, mục 7): LLM calls 3.0 vs 1.0, token vào 3 059 vs 1 006 (×3.0), token ra 124 vs 51, latency 55.88 s vs 18.34 s.
 
 ## 4. Compiled wiki
 
 - Near-duplicate: 16 trang React được gộp về bản JS trước khi compile (không tốn LLM).
-- Dòng `CONFLICT:` tìm được (trích nguyên văn từ `data/wiki/_lint.md`) và kiểm tra trên trang gốc: ⏳
-- Chi phí index wiki (`out/index_costs.json`): ⏳ lời gọi, ⏳ token vào / ⏳ token ra.
+- 21 trang chủ đề được biên dịch; `data/wiki/_lint.md` có 17 dòng (`conflict_lines = 17`), trong đó dòng của `combos` tự ghi "There are no conflicting claims". Hai dòng trích nguyên văn:
+  - **map-mode:** "CONFLICT: WebGL mode can be used on a file system [graph-nexus-best-practices-cross-origin-images-cors] vs must be run from a web server [graph-nexus-best-practices-troubleshooting]"
+  - **data-loading:** "CONFLICT: Combos can be created using `chart.combo().combine()` [graph-nexus-basics-combos] vs Combos can be created using `chart.combo()` [graph-nexus-timeline-js-docs]."
+- Không có dòng `CONFLICT:` nào về PDF export (mâu thuẫn của q11); wiki được 0 điểm ở q11.
+- Kiểm tra các dòng trên với trang gốc (mâu thuẫn thật hay model suy diễn): ⏳
+- Chi phí index wiki (`out/index_costs.json`): **131** lời gọi, **152 007** token vào / **18 778** token ra, 4 200.7 s thời gian LLM (giá local = 0 USD).
 
 ## 5. Knowledge graph
 
-Lớp deterministic + derived (đo với `--no-llm`); lớp llm ⏳:
+Graph đầy đủ: **1 009 node / 3 634 cạnh** (`--no-llm`: 398 / 1 398). Lớp llm: 110 lời gọi, 118 031 token vào / 55 010 token ra, 11 334 s thời gian LLM.
 
-| Loại node / quan hệ | Số lượng | Lớp |
+| Loại node | Số lượng | Lớp |
 |---|---|---|
-| Page | 110 | deterministic |
-| Symbol | 266 | deterministic |
-| Section | 11 | deterministic |
-| Object | 11 | deterministic |
-| MENTIONS | 434 | deterministic |
-| LINKS_TO | 347 | deterministic |
-| MEMBER_OF | 256 | deterministic |
-| IN_SECTION | 110 | deterministic |
-| NEXT | 95 | deterministic |
-| RELATED | 156 (78 cặp) | derived |
-| MENTIONED_IN | ⏳ | derived |
-| triple (REQUIRES, INCOMPATIBLE_WITH, …) | ⏳ | llm |
+| Page / Symbol / Section / Object | 110 / 266 / 11 / 11 | deterministic |
+| Option / Feature / Value / Method | 138 / 133 / 106 / 85 | llm |
+| Component / Library / Event / Mode | 76 / 39 / 25 / 9 | llm |
+
+| Quan hệ | Số lượng | Lớp |
+|---|---|---|
+| MENTIONS / LINKS_TO / MEMBER_OF / IN_SECTION / NEXT | 434 / 347 / 256 / 110 / 95 | deterministic |
+| REQUIRES | 417 | llm |
+| CONFIGURED_BY | 183 | llm |
+| PART_OF / DEFAULT_IS / IGNORES | 70 / 61 / 36 | llm |
+| INCOMPATIBLE_WITH / REPLACED_BY / ALTERNATIVE_TO | 27 / 25 / 23 | llm |
+| **Tổng triple llm giữ lại** | **842** (= số dòng `out/triples.jsonl`) | llm |
+| MENTIONED_IN | 968 | derived |
+| RELATED | 582 (với `--no-llm`: 156) | derived |
 
 10 symbol không có dấu chấm nên không có `MEMBER_OF` (266 vs 256). Hub lớn nhất: `page:graph-nexus-api-signatures` (bậc 164), `page:graph-nexus-basics-combos` (93), `page:graph-nexus-basics-map-mode` (84), `obj:Chart` (69); 10 node vượt `HUB_DEGREE = 40`. Stretch `SIMILAR_TO` (chỉ dựa trên `MENTIONS`): 124 cặp, phần lớn là đồng xuất hiện trên trang liệt kê API chứ không phải giống nhau thật.
 
@@ -111,16 +121,29 @@ Lớp deterministic + derived (đo với `--no-llm`); lớp llm ⏳:
 
 ## 7. Benchmark
 
-⏳ Dán bảng chính từ `out/benchmark.md` sau khi chạy `python -m kb.benchmark` (6 hệ thống × 25 câu):
+Từ `out/benchmark.md` (6 hệ thống × 25 câu; generator và judge = `qwen2.5-7b-16k`; giá local = 0 nên cột cost bằng 0):
 
 | system | accuracy | gold-page recall | latency (s) | LLM calls | tokens in / out | cost / q (USD) | errors |
 |---|---|---|---|---|---|---|---|
-| closed_book | ⏳ | – | | | | | |
-| flat | ⏳ | (retrieval-only: 93.5%) | | | | | |
-| agentic | ⏳ | | | | | | |
-| wiki | ⏳ | | | | | | |
-| graph | ⏳ | | | | | | |
-| hybrid | ⏳ | | | | | | |
+| closed_book | 36% | 0% | 9.81 | 1.0 | 52 / 49 | 0.0000 | 0 |
+| flat | 82% | 93% | 18.34 | 1.0 | 1006 / 51 | 0.0000 | 0 |
+| agentic | 84% | 96% | 55.88 | 3.0 | 3059 / 124 | 0.0000 | 0 |
+| wiki | 70% | 14% | 13.22 | 1.0 | 970 / 12 | 0.0000 | 0 |
+| graph | **86%** | 76% | 39.51 | 1.0 | 2594 / 52 | 0.0000 | 0 |
+| hybrid | 84% | 96% | 15.79 | 1.0 | 2798 / 53 | 0.0000 | 0 |
+
+Accuracy theo loại câu:
+
+| type | closed_book | flat | agentic | wiki | graph | hybrid |
+|---|---|---|---|---|---|---|
+| aggregation (n=2) | 25% | 50% | 75% | 100% | 50% | 50% |
+| conflict (n=1) | 50% | 50% | 50% | 0% | 50% | 50% |
+| cross_component (n=3) | 17% | 83% | 100% | 100% | 100% | 83% |
+| multi_hop (n=4) | 50% | 75% | 75% | 75% | 88% | 88% |
+| single_hop (n=13) | 38% | 88% | 85% | 58% | 88% | 88% |
+| unanswerable (n=2) | 25% | 100% | 100% | 100% | 100% | 100% |
+
+Chi phí index một lần: wiki 131 lời gọi, 152 007 / 18 778 token; graph 110 lời gọi, 118 031 / 55 010 token. Điểm từng câu: xem `out/benchmark.md`.
 
 1. Hệ thống thắng ở từng loại câu, và vì sao: ⏳ (kỳ vọng kiểm chứng: q10 — graph/agentic lấy được map-mode; q11 — chỉ wiki/hệ thống thấy cả hai phía mới nêu mâu thuẫn).
 2. Recall có giải thích được accuracy không? ⏳ Ứng viên "recall cao mà vẫn sai": q11 ở flat (recall 3/3 nhưng có thể chọn một phía).
